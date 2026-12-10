@@ -1,0 +1,151 @@
+# API CI — verification only (no publishing).
+#
+# Data handling for family_names.txt (39,999 lines, cannot be published):
+#   - pull_request: a small dummy file is generated. No secrets are touched,
+#     so code in a PR never runs with the real data present.
+#   - push to main / workflow_dispatch: the real file is restored from
+#     secrets (FAMILY_NAMES_PART_1..8), same pattern as build-all-wheels.yml.
+#     Only reviewed, merged code (or a manual dispatch by the owner) runs
+#     with the real data.
+#
+# This file is committed by the owner: the rskmoi-bot GitHub App deliberately
+# has no Workflows permission.
+
+name: API CI
+
+on:
+  pull_request:
+    paths:
+      - "api/**"
+      - "namedivider-rs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/api-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "api/**"
+      - "namedivider-rs/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, test, and smoke-test the API image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # --- family_names.txt: real data only outside pull requests ---
+      - name: Restore family_names.txt from secrets
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          mkdir -p secret
+          add_newline_if_needed() {
+            local content
+            content=$(cat)
+            if [[ "$content" != *$'\n' ]]; then
+              printf "%s\n" "$content"
+            else
+              printf "%s" "$content"
+            fi
+          }
+          remove_newline_if_needed() {
+            local content
+            content=$(cat)
+            if [[ "$content" == *$'\n' ]]; then
+              printf "%s" "${content%$'\n'}"
+            else
+              printf "%s" "$content"
+            fi
+          }
+          {
+            printf "%s" "${FAMILY_NAMES_PART_1}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_2}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_3}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_4}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_5}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_6}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_7}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_8}" | remove_newline_if_needed
+          } > secret/family_names.txt
+          cp secret/family_names.txt namedivider-rs/src/assets/family_names.txt
+          line_count=$(wc -l < namedivider-rs/src/assets/family_names.txt)
+          if [ "$line_count" -eq 39999 ]; then
+            echo "✓ family_names.txt reconstruction successful ($line_count lines)"
+          else
+            echo "✗ family_names.txt reconstruction failed: got $line_count lines, expected 39999"
+            exit 1
+          fi
+        env:
+          FAMILY_NAMES_PART_1: ${{ secrets.FAMILY_NAMES_PART_1 }}
+          FAMILY_NAMES_PART_2: ${{ secrets.FAMILY_NAMES_PART_2 }}
+          FAMILY_NAMES_PART_3: ${{ secrets.FAMILY_NAMES_PART_3 }}
+          FAMILY_NAMES_PART_4: ${{ secrets.FAMILY_NAMES_PART_4 }}
+          FAMILY_NAMES_PART_5: ${{ secrets.FAMILY_NAMES_PART_5 }}
+          FAMILY_NAMES_PART_6: ${{ secrets.FAMILY_NAMES_PART_6 }}
+          FAMILY_NAMES_PART_7: ${{ secrets.FAMILY_NAMES_PART_7 }}
+          FAMILY_NAMES_PART_8: ${{ secrets.FAMILY_NAMES_PART_8 }}
+
+      - name: Generate dummy family_names.txt (pull requests only)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          printf '佐藤\n鈴木\n高橋\n田中\n渡辺\n伊藤\n山本\n中村\n小林\n加藤\n' \
+            > namedivider-rs/src/assets/family_names.txt
+          echo "Dummy family_names.txt generated (no secrets used on pull requests)"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.89"
+
+      - name: Run tests
+        run: cargo test -p namedivider-rs -p api
+
+      - name: Build Docker image
+        run: docker build -f api/Dockerfile -t namedivider-api:ci .
+
+      - name: Smoke test the image
+        shell: bash
+        run: |
+          docker run -d --name api-ci -p 8000:8000 namedivider-api:ci
+          for i in $(seq 1 30); do
+            if curl -fs http://localhost:8000/health > /dev/null; then
+              echo "✓ /health OK"
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "✗ /health did not come up"
+              docker logs api-ci
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "--- POST /divide (basic) ---"
+          curl -fs -X POST http://localhost:8000/divide \
+            -H 'Content-Type: application/json' \
+            -d '{"names":["竈門炭治郎"],"mode":"basic"}'
+          echo
+          echo "--- POST /divide (gbdt) ---"
+          curl -fs -X POST http://localhost:8000/divide \
+            -H 'Content-Type: application/json' \
+            -d '{"names":["竈門炭治郎"],"mode":"gbdt"}'
+          echo
+          echo "--- POST /divide (invalid mode should be rejected) ---"
+          status=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8000/divide \
+            -H 'Content-Type: application/json' \
+            -d '{"names":["竈門炭治郎"],"mode":"invalid"}')
+          if [ "$status" -lt 400 ]; then
+            echo "✗ invalid mode returned $status, expected 4xx"
+            exit 1
+          fi
+          echo "✓ invalid mode rejected with $status"
+          docker rm -f api-ci
