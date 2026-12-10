@@ -1,1 +1,1 @@
-docker build . -t rskmoi/namedivider-api:0.3.0
+docker build -f api/Dockerfile . -t rskmoi/namedivider-api:0.3.0
