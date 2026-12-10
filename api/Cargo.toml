@@ -10,5 +10,5 @@ actix-web = "4.3.1"
 namedivider-rs = {path = "../namedivider-rs"}
 serde = "1.0.164"
 
-# Force older url version to avoid Rust 1.82 requirement from icu dependencies
-url = "=2.4.1"
+# Pin url to avoid Rust 1.82 requirement from icu dependencies on older toolchains
+url = "=2.5.9"
