@@ -1,0 +1,168 @@
+# Publish the API image to Docker Hub. Manual dispatch only, same shape as
+# the namedivider-python PyPI workflow: a version input that must match
+# api/Cargo.toml, plus a "publish" confirmation string. Pushes both the
+# version tag and "latest", then tags the commit as api-<version> (the
+# repository's bare version tags belong to the library releases).
+#
+# Runs in the "docker-hub" GitHub Environment (created by the owner with
+# themselves as required reviewer, so dispatching alone does not publish;
+# the environment approval is the final gate). The Docker Hub credentials
+# live as environment secrets, available only after that approval:
+#   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN
+# The owner adds them; the bot never touches them.
+#
+# This file is committed by the owner: the rskmoi-bot GitHub App deliberately
+# has no Workflows permission.
+
+name: Publish API image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (must match api/Cargo.toml)"
+        required: true
+        type: string
+      confirm:
+        description: 'Type "publish" to confirm'
+        required: true
+        type: string
+
+permissions:
+  contents: write # only to create the api-<version> tag after a successful publish
+
+jobs:
+  publish:
+    name: Build, smoke-test, and push the API image
+    runs-on: ubuntu-latest
+    environment: docker-hub
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify inputs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ inputs.confirm }}" != "publish" ]; then
+            echo "✗ Confirmation string does not match"
+            exit 1
+          fi
+          cargo_version=$(grep -m1 '^version' api/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ "${{ inputs.version }}" != "$cargo_version" ]; then
+            echo "✗ Input version ${{ inputs.version }} does not match api/Cargo.toml ($cargo_version)"
+            exit 1
+          fi
+          if gh api "repos/${{ github.repository }}/git/ref/tags/api-${{ inputs.version }}" > /dev/null 2>&1; then
+            echo "✗ Tag api-${{ inputs.version }} already exists (already published?)"
+            exit 1
+          fi
+          echo "✓ Publishing rskmoi/namedivider-api:${{ inputs.version }}"
+
+      - name: Restore family_names.txt from secrets
+        shell: bash
+        run: |
+          mkdir -p secret
+          add_newline_if_needed() {
+            local content
+            content=$(cat)
+            if [[ "$content" != *$'\n' ]]; then
+              printf "%s\n" "$content"
+            else
+              printf "%s" "$content"
+            fi
+          }
+          remove_newline_if_needed() {
+            local content
+            content=$(cat)
+            if [[ "$content" == *$'\n' ]]; then
+              printf "%s" "${content%$'\n'}"
+            else
+              printf "%s" "$content"
+            fi
+          }
+          {
+            printf "%s" "${FAMILY_NAMES_PART_1}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_2}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_3}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_4}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_5}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_6}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_7}" | add_newline_if_needed
+            printf "%s" "${FAMILY_NAMES_PART_8}" | remove_newline_if_needed
+          } > secret/family_names.txt
+          cp secret/family_names.txt namedivider-rs/src/assets/family_names.txt
+          line_count=$(wc -l < namedivider-rs/src/assets/family_names.txt)
+          if [ "$line_count" -eq 39999 ]; then
+            echo "✓ family_names.txt reconstruction successful ($line_count lines)"
+          else
+            echo "✗ family_names.txt reconstruction failed: got $line_count lines, expected 39999"
+            exit 1
+          fi
+        env:
+          FAMILY_NAMES_PART_1: ${{ secrets.FAMILY_NAMES_PART_1 }}
+          FAMILY_NAMES_PART_2: ${{ secrets.FAMILY_NAMES_PART_2 }}
+          FAMILY_NAMES_PART_3: ${{ secrets.FAMILY_NAMES_PART_3 }}
+          FAMILY_NAMES_PART_4: ${{ secrets.FAMILY_NAMES_PART_4 }}
+          FAMILY_NAMES_PART_5: ${{ secrets.FAMILY_NAMES_PART_5 }}
+          FAMILY_NAMES_PART_6: ${{ secrets.FAMILY_NAMES_PART_6 }}
+          FAMILY_NAMES_PART_7: ${{ secrets.FAMILY_NAMES_PART_7 }}
+          FAMILY_NAMES_PART_8: ${{ secrets.FAMILY_NAMES_PART_8 }}
+
+      - name: Build Docker image
+        run: |
+          docker build -f api/Dockerfile \
+            -t rskmoi/namedivider-api:${{ inputs.version }} \
+            -t rskmoi/namedivider-api:latest .
+
+      - name: Smoke test the image
+        shell: bash
+        run: |
+          docker run -d --name api-publish -p 8000:8000 rskmoi/namedivider-api:${{ inputs.version }}
+          for i in $(seq 1 30); do
+            if curl -fs http://localhost:8000/health > /dev/null; then
+              echo "✓ /health OK"
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "✗ /health did not come up"
+              docker logs api-publish
+              exit 1
+            fi
+            sleep 1
+          done
+          curl -fs -X POST http://localhost:8000/divide \
+            -H 'Content-Type: application/json' \
+            -d '{"names":["竈門炭治郎"],"mode":"basic"}'
+          echo
+          curl -fs -X POST http://localhost:8000/divide \
+            -H 'Content-Type: application/json' \
+            -d '{"names":["竈門炭治郎"],"mode":"gbdt"}'
+          echo
+          docker rm -f api-publish
+
+      - name: Push to Docker Hub
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          docker push rskmoi/namedivider-api:${{ inputs.version }}
+          docker push rskmoi/namedivider-api:latest
+          docker logout
+
+      # Tag only after the image is safely on Docker Hub, so a failed publish
+      # never leaves a tag without an image. The tag pins exactly which commit
+      # produced the image.
+      - name: Tag the published commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/git/refs" \
+            -f ref="refs/tags/api-${{ inputs.version }}" \
+            -f sha="${{ github.sha }}"
+          echo "✓ Tagged api-${{ inputs.version }} at ${{ github.sha }}"
