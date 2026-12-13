@@ -149,3 +149,14 @@ jobs:
           fi
           echo "✓ invalid mode rejected with $status"
           docker rm -f api-ci
+          
+      # Accuracy gate on the public 10,000-name dataset. Real data only:
+      # with the dummy family_names.txt used on pull requests, gbdt accuracy
+      # is 99.66%, below the 99.85% threshold by design.
+      - name: Accuracy check (real data only)
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          docker run -d --name api-accuracy -p 8000:8000 namedivider-api:ci
+          python3 api/accuracy-check.py http://localhost:8000
+          docker rm -f api-accuracy
