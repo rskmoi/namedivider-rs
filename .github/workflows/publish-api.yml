@@ -154,6 +154,17 @@ jobs:
           docker push rskmoi/namedivider-api:latest
           docker logout
 
+      # Verify what Docker Hub actually serves: drop the local image, pull it
+      # back, and run the accuracy gate before tagging the commit.
+      - name: Pull back and verify accuracy
+        shell: bash
+        run: |
+          docker image rm rskmoi/namedivider-api:${{ inputs.version }}
+          docker pull rskmoi/namedivider-api:${{ inputs.version }}
+          docker run -d --name api-verify -p 8000:8000 rskmoi/namedivider-api:${{ inputs.version }}
+          python3 api/accuracy-check.py http://localhost:8000
+          docker rm -f api-verify
+      
       # Tag only after the image is safely on Docker Hub, so a failed publish
       # never leaves a tag without an image. The tag pins exactly which commit
       # produced the image.
